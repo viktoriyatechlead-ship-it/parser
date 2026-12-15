@@ -1,6 +1,5 @@
 // Fix dirty dog names: remove RKF numbers, colors, "метрика" from names
 // Also clean up false parent links that shouldn't exist
-// Запуск: DATABASE_URL="postgresql://..." npx tsx tools/fix-dirty-names.ts
 
 import { readFileSync } from "fs";
 import { join } from "path";

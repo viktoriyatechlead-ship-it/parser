@@ -1,279 +1,74 @@
-# BreedWorld Pedigree Parser & Import Pipeline
+# BreedWorld Pedigree Parser
 
-Полный пайплайн: скриншоты ZooPortal → OCR → XLSX → импорт в PostgreSQL → очистка.
+Convert Russian-language ZooPortal dog pedigree screenshots into a spreadsheet for human review. The Node.js CLI sends PNGs to Google Cloud Vision, reads the profile labels and uses text positions to reconstruct up to three generations of ancestors.
 
----
+A missing ancestor matters. If a card says “Мать не указана” (dam unknown), the parser leaves that slot blank so the next name stays on the correct branch of the tree.
 
-## Структура проекта
+## Try it offline
 
-```
-parser/
-├── vision-ocr.js           # 1. OCR парсер: PNG скрины → XLSX
-├── import-vision.ts         # 2. Импорт: XLSX/CSV → PostgreSQL (создание собак + связи)
-├── cleanup-false-links.ts   # 3. Очистка ложных связей
-├── fix-dirty-names.ts       # 4. Очистка грязных имён (РКФ номера, цвета)
-├── package.json
-└── README.md                # Эта инструкция
-```
+Use Node.js 20 or later. The example and tests need no dependencies, credentials, database or network access.
 
----
-
-## Полный пайплайн (пошагово)
-
-### Шаг 1: OCR скриншотов
-
-```bash
-node vision-ocr.js --dir /path/to/screenshots/all --output /path/to/pedigrees_vision.xlsx
+```sh
+git clone https://github.com/viktoriyatechlead-ship-it/parser.git
+cd parser
+npm run example
+npm test
 ```
 
-**Что делает:**
-- Читает PNG файлы из папки (имя файла = кличка собаки)
-- Отправляет в Google Cloud Vision API (DOCUMENT_TEXT_DETECTION)
-- Извлекает: пол, дату рождения, окрас, клеймо, РКФ, питомник, заводчик, владелец
-- Извлекает родословную (3 поколения): sire, dam, 4 деда, 8 прадедов
-- Сохраняет в XLSX
+The [synthetic input](examples/input.json) describes a fictional card using text and paragraph coordinates in pixels. The [demo](examples/demo.js) converts each `[x, y, text]` tuple to a mock Vision paragraph and runs the same parser as the CLI. Compare the result with the [expected JSON](examples/output.json).
 
-**Параметры:**
-- `--dir` — папка с PNG (по умолчанию `../screenshots/all`)
-- `--output` — выходной файл (по умолчанию `../screenshots/pedigrees_vision.xlsx`)
-- `--concurrency` — параллельность (по умолчанию 5)
-- `GOOGLE_VISION_API_KEY` — env переменная с ключом API
+| Position on the card | Spreadsheet column | Example value |
+| --- | --- | --- |
+| Screenshot filename without extension | `dogName` | MOONLIGHT ECHO |
+| Father | `sire` | NORTH WIND |
+| Mother | `dam` | SILVER LEAF |
+| Father's father | `grandSireS` | AMBER SKY |
+| Father's mother | `grandDamS` | *(blank)* |
+| Mother's father | `grandSireD` | WINTER STAR |
 
-**Resume:** если скрипт упал — перезапустите, он продолжит с места остановки.
+Missing ancestor fields are omitted from JSON and exported as empty cells.
 
-### Шаг 1.5: Валидация XLSX перед импортом
+## Process screenshots
 
-Перед импортом нужно очистить XLSX от мусора OCR (титулы вместо имён, РКФ номера вместо имён):
+1. Install the workbook dependency with `npm install`.
+2. Enable Google Cloud Vision in your project. Supply a restricted key through the `GOOGLE_VISION_API_KEY` environment variable using your shell or secret manager.
+3. Put one PNG per dog in a local directory. Name each file after the dog, for example `MOONLIGHT ECHO.png`.
+4. Run the CLI from the repository root.
 
-```bash
-node -e "
-const XLSX = require('xlsx');
-const fs = require('fs');
-const wb = XLSX.readFile('pedigrees_vision.xlsx');
-const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
-
-function isBadName(s) {
-  if (!s) return false;
-  const t = s.trim();
-  if (/^(CH\.|JCH\.|GrCH\.|VGrCH\.|VCH\.|RUS\s*,|NBIS|BIS|MOSCOW)/i.test(t)) return true;
-  if (/^(РКФ|RKF|UKU|BCU|PKF)[\.\s\/]/i.test(t)) return true;
-  if ((t.match(/\b(CH|JCH|GrCH|VCH|NBIS|BIS)\b/gi) || []).length >= 2) return true;
-  return false;
-}
-
-const nameFields = ['sire','dam','grandSireS','grandDamS','grandSireD','grandDamD',
-  'ggSireSS','ggDamSS','ggSireSD','ggDamSD','ggSireDS','ggDamDS','ggSireDD','ggDamDD'];
-let cleaned = 0;
-for (const row of data) {
-  for (const f of nameFields) {
-    if (row[f] && isBadName(row[f])) { row[f] = ''; cleaned++; }
-  }
-}
-console.log('Cleaned:', cleaned);
-
-// Write CSV
-const HEADER = ['filename','dogName','sex','dateOfBirth','color','tattoo','regNumber',
-  'kennel','breeder','owner','sire','dam','grandSireS','grandDamS','grandSireD','grandDamD',
-  'ggSireSS','ggDamSS','ggSireSD','ggDamSD','ggSireDS','ggDamDS','ggSireDD','ggDamDD'];
-let csv = '\ufeff' + HEADER.join(';') + '\n';
-for (const row of data) {
-  csv += HEADER.map(h => '\"' + ((row[h]||'')+'').replace(/\"/g,'\"\"') + '\"').join(';') + '\n';
-}
-fs.writeFileSync('pedigrees_vision_clean.csv', csv, 'utf8');
-"
+```sh
+npm run parse -- --dir ./screenshots --output ./pedigrees.xlsx --concurrency 2
 ```
 
-### Шаг 2: Импорт в базу данных
+**Privacy and costs.** The CLI uploads each unprocessed screenshot to Google Cloud Vision. API charges may apply. Only process images you have permission to share with that service. Screenshots and workbooks may contain owner and breeder information. Keep them out of Git and issue reports.
 
-```bash
-DATABASE_URL="postgresql://breedworld:PASSWORD@localhost:5432/breedworld" \
-npx tsx import-vision.ts pedigrees_vision_clean.csv
-```
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--dir` | `../screenshots/all` | Directory of PNG files, scanned without recursion |
+| `--output` | `../screenshots/pedigrees_vision.xlsx` | Workbook path in an existing directory |
+| `--concurrency` | `5` | Maximum number of simultaneous requests |
 
-**Что делает (3 фазы):**
+The default paths are relative to the script. Explicit paths are relative to your working directory. Use a separate workbook per directory. On rerun, the CLI skips filenames already in the first sheet. Use a new output path after replacing an image or changing the layout. Only resume from a trusted workbook you generated yourself.
 
-1. **Фаза 1 — Создание/обновление собак:**
-   - Для каждой строки CSV находит собаку по имени в БД
-   - Если есть — заполняет **пустые** поля (цвет, дата рождения, клеймо, окрас, питомник)
-   - Если нет — создаёт новую собаку
-   - НЕ перезаписывает существующие данные (только заполняет пустые)
+## Review the results
 
-2. **Фаза 2 — Создание собак-предков:**
-   - Проходит все поля предков (sire, dam, деды, прадеды)
-   - Если предка нет в базе — создаёт с полом из названия поля (sire=MALE, dam=FEMALE)
+The **Pedigrees** sheet has 24 columns. Ten identify the file and profile, followed by two parents, four grandparents and eight great-grandparents. In ancestor suffixes, `S` follows the sire and `D` follows the dam. For example, `ggDamSD` is the mother of the sire's dam.
 
-3. **Фаза 3 — Связывание на 3 уровня:**
-   - Level 1: dogId → sireId, damId
-   - Level 2: sireId → grandSireS, grandDamS; damId → grandSireD, grandDamD
-   - Level 3: grandSireS → ggSireSS, ggDamSS; и т.д. для всех 8 прадедов
+The parser uses Russian labels, uppercase name heuristics and a three-column chart. It sorts names by vertical position within each column. Cropping, zoom changes or missing OCR paragraphs can shift relationships. If only one parent is recognized without a placeholder, the parser assumes it is the sire. Check ambiguous names, registration numbers and empty slots against the original image before importing.
 
-### Шаг 3: Очистка грязных имён
+## Optional database scripts
 
-```bash
-DATABASE_URL="postgresql://..." npx tsx fix-dirty-names.ts
-```
+The standalone CLI ends at XLSX. The TypeScript scripts depend on the BreedWorld Prisma schema, generated client and database adapters, which are outside this repository.
 
-**Что делает:**
-- Находит собак с мусором в имени (РКФ номера, описания окраса, "метрика")
-- Если есть чистый дубль — объединяет (переносит связи)
-- Если дубля нет — переименовывает
-- Если есть потомки — НЕ удаляет (выводит предупреждение)
+- [import-vision.ts](import-vision.ts) imports reviewed CSV rows and links ancestors.
+- [fix-dirty-names.ts](fix-dirty-names.ts) edits names in existing records.
+- [cleanup-false-links.ts](cleanup-false-links.ts) can remove existing relationships.
 
-### Шаг 4: Очистка ложных связей (ОСТОРОЖНО!)
+**Back up the database and test on a copy first.** Import and cleanup have different default CSV paths. Always pass the exact same reviewed CSV explicitly to both scripts. An older or incomplete CSV can cause cleanup to delete valid links. Skip cleanup if you cannot verify the source.
 
-```bash
-DATABASE_URL="postgresql://..." npx tsx cleanup-false-links.ts pedigrees_vision_clean.csv
-```
+## Reporting an extraction error
 
-**ВАЖНО:** Этот скрипт УДАЛЯЕТ связи sireId/damId у собак, где в CSV поле предка пустое. Логика: если на скрине ZooPortal написано "Отец не указан" — значит связь в базе ложная.
+Include the expected field, the observed value and a fictional example in the format of [input.json](examples/input.json). A regression test in [test/parser.test.js](test/parser.test.js) can reproduce the problem without uploading a real pedigree.
 
-**КРИТИЧЕСКОЕ ПРЕДУПРЕЖДЕНИЕ:**
-- Скрипт ОБЯЗАТЕЛЬНО должен получать АКТУАЛЬНЫЙ CSV (тот же что использовался для импорта!)
-- Если передать старый CSV (например v06 вместо v10) — он УДАЛИТ правильные связи!
-- **Именно эта ошибка произошла 14.04.2026:** cleanup работал по `pedigrees_vision_06.csv` (534 строки), а import загрузил данные из `pedigrees_vision_10_clean.csv` (2066 строк). Cleanup удалил связи которые import только что добавил.
-- **Решение:** после ошибочного cleanup перезапустить import — он восстановит удалённые связи.
+## License
 
----
-
-## Алгоритм OCR парсера (подробно)
-
-### Извлечение полей карточки
-
-Парсит полный текст построчно, ищет ключевые слова:
-- `Пол` → Кобель/Сука
-- `Дата рождения` → ДД.ММ.ГГГГ
-- `Окрас` → текст после "Окрас:"
-- `Клеймо` → текст после "Клеймо:"
-- `Заводчик`, `Владелец`, `Питомник` — аналогично
-- `№ родословной` → регулярка (РКФ|RKF|FBR|LOF...) + цифры
-
-### Извлечение родословной
-
-**Макет ZooPortal (1400×1300 px):**
-
-```
-┌────────────────┬───────────────────┬──────────────────────┐
-│  Col 1         │  Col 2            │  Col 3               │
-│  РОДИТЕЛИ      │  ДЕДЫ             │  ПРАДЕДЫ             │
-│  x mid < 45%  │  x mid 45-72%    │  x mid > 72%         │
-│  (~470 px)     │  (~790 px)        │  (~1110 px)          │
-│                │                   │                      │
-│  [Отец]        │  [Дед по отцу]    │  [ОО отца]           │
-│                │  [Бабка по отцу]  │  [МО отца]           │
-│                │                   │  [ОМ отца]           │
-│  [Мать]        │  [Дед по матери]  │  [ММ отца]           │
-│                │  [Бабка по матери]│  [ОО матери]         │
-│                │                   │  [МО матери]         │
-│                │                   │  [ОМ матери]         │
-│                │                   │  [ММ матери]         │
-└────────────────┴───────────────────┴──────────────────────┘
-```
-
-**Алгоритм:**
-1. Получаем параграфы с bounding box от Vision API
-2. Область родословной: после "ПРОИСХОЖДЕНИЕ", x > 22% ширины
-3. Разбиваем на 3 колонки по X-середине bounding box
-4. В каждой колонке сортируем по Y (сверху вниз)
-5. "Не указан" → пустой слот (сохраняет позицию!)
-6. Назначаем слоты последовательно сверху вниз
-
-**Фильтрация титулов (`isTitleString`):**
-- Строки типа `CH.RKF, JCH.RUS, VCH.RKF` — это титулы, НЕ кличка
-- Отклоняются если начинаются с `CH.`/`JCH.`/`GrCH.` или содержат 2+ титула
-
-### Очистка имён (`cleanName`)
-
-| Мусор | Действие |
-|-------|----------|
-| РКФ номера (`РКФ 4339014`) | Удаляется |
-| Даты (`22.12.2019`) | Удаляется |
-| Окрас (`черно-бело-золотой`) | Удаляется |
-| Пол (`сука`, `кобель`) | Удаляется |
-| Смесь алфавитов | Оставляется латиница |
-
----
-
-## Точность
-
-| Поле | Точность | Комментарий |
-|------|----------|-------------|
-| sire (отец) | ~99% | Редко ошибается |
-| dam (мать) | ~98% | |
-| Деды (4 поля) | ~50-56% | Много "не указан" на ZooPortal |
-| Прадеды (8 полей) | ~6-14% | Большинство "не указан" |
-
-Низкий % дедов/прадедов — не ошибка парсера, а отсутствие данных на ZooPortal.
-
----
-
-## Конфигурация сервера
-
-```
-Сервер: 82.202.131.27
-БД: postgresql://breedworld:BW_strong_pass_2026@localhost:5432/breedworld
-Проект: /var/www/breedworld
-Деплой: bash /var/www/breedworld/deploy.sh
-```
-
----
-
-## История инцидентов
-
-### 14.04.2026 — cleanup удалил правильные связи
-
-**Что случилось:**
-1. `import-vision.ts` загрузил данные из `pedigrees_vision_10_clean.csv` (2066 строк)
-2. `cleanup-false-links.ts` запустился с дефолтным путём `pedigrees_vision_06.csv` (534 строки)
-3. Cleanup увидел что в v06 у многих собак деды пустые → удалил связи которые import только что добавил из v10
-
-**Как исправили:**
-- Перезапустили `import-vision.ts` с v10 → 1264 связей восстановлено
-
-**Урок:**
-- ВСЕГДА передавать cleanup тот же CSV что и import: `npx tsx cleanup-false-links.ts pedigrees_vision_10_clean.csv`
-- Или не запускать cleanup после import из нового файла
-
----
-
-## Полный пример запуска
-
-```bash
-# На сервере 82.202.131.27:
-cd /var/www/breedworld
-
-# 1. Импорт
-DATABASE_URL='postgresql://breedworld:BW_strong_pass_2026@localhost:5432/breedworld' \
-npx tsx tools/import-vision.ts screenshots/pedigrees_vision_10_clean.csv
-
-# 2. Очистка имён
-DATABASE_URL='postgresql://breedworld:BW_strong_pass_2026@localhost:5432/breedworld' \
-npx tsx tools/fix-dirty-names.ts
-
-# 3. Очистка связей (ТОЛЬКО с тем же CSV!)
-DATABASE_URL='postgresql://breedworld:BW_strong_pass_2026@localhost:5432/breedworld' \
-npx tsx tools/cleanup-false-links.ts screenshots/pedigrees_vision_10_clean.csv
-```
-
----
-
-## Колонки XLSX
-
-| # | Колонка | Описание |
-|---|---------|----------|
-| 1 | filename | Имя PNG файла |
-| 2 | dogName | Кличка (из имени файла) |
-| 3 | sex | Пол |
-| 4 | dateOfBirth | Дата рождения |
-| 5 | color | Окрас |
-| 6 | tattoo | Клеймо |
-| 7 | regNumber | Номер родословной |
-| 8 | kennel | Питомник |
-| 9 | breeder | Заводчик |
-| 10 | owner | Владелец |
-| 11 | sire | Отец |
-| 12 | dam | Мать |
-| 13 | grandSireS | Дед по отцу |
-| 14 | grandDamS | Бабка по отцу |
-| 15 | grandSireD | Дед по матери |
-| 16 | grandDamD | Бабка по матери |
-| 17-24 | gg* | 8 прадедов |
+[MIT](LICENSE) © 2026 viktoriyatechlead-ship-it. The license covers this repository's code. It does not grant rights to third-party images or data.
