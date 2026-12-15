@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+*.xlsx
+*.csv
+*.db
+screenshots/
+test-screenshots/
+.DS_Store

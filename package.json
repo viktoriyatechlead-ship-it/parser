@@ -5,9 +5,11 @@
   "main": "vision-ocr.js",
   "scripts": {
     "parse": "node vision-ocr.js",
-    "test": "node vision-ocr.js --dir ./test-screenshots --output ./test-output.xlsx"
+    "test": "node --test",
+    "example": "node examples/demo.js"
   },
   "dependencies": {
     "xlsx": "^0.18.5"
-  }
+  },
+  "license": "MIT"
 }

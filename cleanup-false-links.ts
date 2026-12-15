@@ -1,6 +1,5 @@
 // BreedWorld — Убрать ложные связи предков
 // Если в CSV поле предка пустое — обнулить sireId/damId у этого предка
-// Запуск: DATABASE_URL="postgresql://..." npx tsx tools/cleanup-false-links.ts screenshots/pedigrees_vision_06.csv
 
 import { readFileSync } from "fs";
 import { join } from "path";

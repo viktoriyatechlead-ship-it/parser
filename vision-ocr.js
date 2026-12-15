@@ -17,13 +17,13 @@
 const fs = require("fs");
 const path = require("path");
 const https = require("https");
-const XLSX = require("xlsx");
+
 
 // ============================================================
 // КОНФИГУРАЦИЯ
 // ============================================================
 
-const API_KEY = process.env.GOOGLE_VISION_API_KEY || "AIzaSyCVXzjWXr2tzkxBQ20IJQc1k9w4KyoCqAM";
+const API_KEY = process.env.GOOGLE_VISION_API_KEY?.trim();
 
 // Parse CLI args
 const args = process.argv.slice(2);
@@ -34,7 +34,7 @@ function getArg(name, def) {
 
 const SCREENSHOTS_DIR = path.resolve(getArg("dir", path.join(__dirname, "..", "screenshots", "all")));
 const OUTPUT_FILE = path.resolve(getArg("output", path.join(__dirname, "..", "screenshots", "pedigrees_vision.xlsx")));
-const CONCURRENCY = parseInt(getArg("concurrency", "5"));
+const CONCURRENCY = Number(getArg("concurrency", "5"));
 const DELAY_MS = 300;
 
 const HEADER = [
@@ -62,9 +62,9 @@ function callVisionAPI(imageBase64) {
     });
     const options = {
       hostname: "vision.googleapis.com",
-      path: `/v1/images:annotate?key=${API_KEY}`,
+      path: "/v1/images:annotate",
       method: "POST",
-      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+      headers: { "X-Goog-Api-Key": API_KEY, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
     };
     const req = https.request(options, (res) => {
       let data = "";
@@ -332,12 +332,12 @@ function extractPedigree(response) {
 
   const result = {};
 
-  // Родители: первое реальное имя сверху = отец, последнее снизу = мать
+  // Keep explicit missing-parent slots in place.
   const parentsSorted = f1.sort((a, b) => a.y - b.y);
-  const sireEntry = parentsSorted.find(e => e.name);
-  const damEntry = [...parentsSorted].reverse().find(e => e.name && e !== sireEntry);
-  if (sireEntry) result.sire = sireEntry.name;
-  if (damEntry) result.dam = damEntry.name;
+  const sireEntry = parentsSorted[0];
+  const damEntry = parentsSorted.length > 1 ? parentsSorted.at(-1) : undefined;
+  if (sireEntry?.name) result.sire = sireEntry.name;
+  if (damEntry?.name) result.dam = damEntry.name;
 
   // Деды и прадеды: последовательное назначение слотов сверху вниз
   // На ZooPortal порядок записей в каждой колонке строго соответствует
@@ -370,7 +370,13 @@ async function processFile(filename) {
   const base64 = imageBuffer.toString("base64");
 
   const response = await callVisionAPI(base64);
-  const fullText = response.responses[0].textAnnotations?.[0]?.description || "";
+  return parseResponse(filename, response);
+}
+
+function parseResponse(filename, response) {
+  const result = response?.responses?.[0];
+  if (!result || result.error) throw new Error("Vision could not process the image");
+  const fullText = result.textAnnotations?.[0]?.description || result.fullTextAnnotation?.text || "";
   const headerFields = extractFromFullText(fullText);
   const pedigreeFields = extractPedigree(response);
   const dogName = filename.replace(/\.png$/i, "").trim();
@@ -390,6 +396,9 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 // ============================================================
 
 async function main() {
+  if (!API_KEY) throw new Error("Set GOOGLE_VISION_API_KEY before processing screenshots.");
+  if (!Number.isSafeInteger(CONCURRENCY) || CONCURRENCY < 1) throw new Error("Expected a positive integer for --concurrency");
+  const XLSX = require("xlsx");
   console.log(`📂 Папка скринов: ${SCREENSHOTS_DIR}`);
   console.log(`📄 Выходной файл: ${OUTPUT_FILE}`);
   console.log(`⚡ Параллельность: ${CONCURRENCY}\n`);
@@ -458,6 +467,7 @@ async function main() {
 }
 
 function saveXlsx(allFiles, processed) {
+  const XLSX = require("xlsx");
   const allRows = allFiles
     .map(f => processed.get(f))
     .filter(Boolean)
@@ -471,4 +481,11 @@ function saveXlsx(allFiles, processed) {
   XLSX.writeFile(wb, OUTPUT_FILE);
 }
 
-main().catch(console.error);
+module.exports = { parseResponse, cleanName, HEADER };
+
+if (require.main === module) {
+  main().catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

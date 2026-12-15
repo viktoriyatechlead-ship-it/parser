@@ -1,6 +1,5 @@
 // BreedWorld — Импорт OCR-данных из pedigrees_vision.csv
 // Создаёт собак, питомники, связывает предков на 3 уровня
-// Запуск: DATABASE_URL="postgresql://postgres:postgres@82.202.131.27:5432/biewer_db" npx tsx tools/import-vision.ts
 
 import { readFileSync } from "fs";
 import { join } from "path";
